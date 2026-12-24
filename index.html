@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Multi-Agent Trading Desk</title>
+  <style>
+    :root { --bg:#0b1020; --card:#131b33; --line:#26335d; --txt:#eef2ff; --mut:#9fb0d9; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--txt); padding:14px; }
+    .wrap { max-width:860px; margin:auto; display:grid; gap:12px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; }
+    h1 { margin:0 0 6px; font-size:19px; }
+    .mut { color:var(--mut); font-size:13px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin-top:10px; }
+    label { display:block; font-size:12px; color:var(--mut); margin-bottom:4px; }
+    input, select, button { width:100%; padding:10px; border-radius:10px; border:1px solid var(--line); background:#0c1326; color:var(--txt); font-size:14px; }
+    button { cursor:pointer; font-weight:700; background:#2563eb; border:none; }
+    button.sec { background:#1e293b; border:1px solid var(--line); }
+    .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+    .row button { flex:1 1 140px; }
+    .agents { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; }
+    .agent { border:1px solid var(--line); border-radius:10px; padding:10px; background:#0d1429; }
+    .tag { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; }
+    .ok { background:rgba(34,197,94,.18); color:#86efac; }
+    .warn { background:rgba(245,158,11,.18); color:#fcd34d; }
+    .bad { background:rgba(239,68,68,.18); color:#fca5a5; }
+    .kpi { font-size:20px; font-weight:800; margin-top:4px; }
+    pre { margin:0; white-space:pre-wrap; word-break:break-word; font-size:12px; color:#cbd5e1; background:#090e1c; padding:12px; border-radius:10px; border:1px solid var(--line); max-height:300px; overflow:auto; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>شركة تداول متعددة الوكلاء (AI Multi-Agent Desk)</h1>
+    <div class="mut">Feed حي (Binance / Yahoo Fallback) + Gemini Analyst + Risk Officer (1% Cap) + Execution Guard</div>
+
+    <div class="grid">
+      <div>
+        <label>الأصل (Symbol)</label>
+        <select id="symbol">
+          <option value="BTCUSDT">BTCUSDT (Binance Live)</option>
+          <option value="ETHUSDT">ETHUSDT (Binance Live)</option>
+          <option value="SOLUSDT">SOLUSDT (Binance Live)</option>
+          <option value="XAUUSD">XAUUSD (Yahoo Fallback / Manual)</option>
+        </select>
+      </div>
+      <div>
+        <label>رأس المال ($)</label>
+        <input id="equity" type="number" value="100" min="10" step="10" />
+      </div>
+      <div>
+        <label>الحد الأقصى للمخاطرة (%)</label>
+        <input id="riskPct" type="number" value="1" min="0.2" max="5" step="0.1" />
+      </div>
+      <div>
+        <label>Gemini API Key (اختياري)</label>
+        <input id="apiKey" type="password" placeholder="AIza..." />
+      </div>
+    </div>
+
+    <div class="grid">
+      <div>
+        <label>Webhook URL (اختياري - Exness/Bridge)</label>
+        <input id="webhook" type="url" placeholder="https://..." />
+      </div>
+      <div>
+        <label>وضع التنفيذ</label>
+        <select id="mode">
+          <option value="PAPER">PAPER / DRY-RUN (آمن)</option>
+          <option value="WEBHOOK">LIVE WEBHOOK (يتطلب URL)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <button id="runBtn">تشغيل دورة الوكلاء (Run Cycle)</button>
+      <button id="autoBtn" class="sec">تشغيل تلقائي كل 30ث: OFF</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="agents" id="agentsBox"></div>
+    <div class="grid">
+      <div class="agent"><div class="mut">السعر الحالي</div><div class="kpi" id="priceKpi">-</div></div>
+      <div class="agent"><div class="mut">القرار النهائي</div><div class="kpi" id="verdictKpi">-</div></div>
+      <div class="agent"><div class="mut">حجم المخاطرة ($)</div><div class="kpi" id="riskKpi">-</div></div>
+      <div class="agent"><div class="mut">SL / TP</div><div class="kpi" id="sltpKpi" style="font-size:14px">-</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <label>سجل الشركة (Audit Log)</label>
+    <pre id="logBox">جاهز للتشغيل...</pre>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let timer = null;
+
+const state = {
+  feed: "IDLE", mtf: "IDLE", ai: "IDLE", risk: "IDLE", exec: "IDLE"
+};
+
+function renderAgents() {
+  const names = [
+    ["feed", "1. Market Feed"],
+    ["mtf", "2. MTF Structure"],
+    ["ai", "3. Gemini Analyst"],
+    ["risk", "4. Risk Officer"],
+    ["exec", "5. Execution Desk"]
+  ];
+  $("agentsBox").innerHTML = names.map(([k, label]) => {
+    const v = state[k];
+    const cls = v === "PASS" || v === "BUY" || v === "SELL" || v === "PAPER_OK" ? "ok" : (v === "BLOCK" || v === "ERR" ? "bad" : "warn");
+    return `<div class="agent"><div class="mut">${label}</div><span class="tag ${cls}">${v}</span></div>`;
+  }).join("");
+}
+
+function log(msg) {
+  const t = new Date().toLocaleTimeString("ar-EG");
+  $("logBox").textContent = `[${t}] ${msg}\n` + $("logBox").textContent;
+}
+
+function ema(arr, len) {
+  const k = 2 / (len + 1);
+  let out = arr[0];
+  for (let i = 1; i < arr.length; i++) out = arr[i] * k + out * (1 - k);
+  return out;
+}
+
+function rsi(closes, len = 14) {
+  let gains = 0, losses = 0;
+  for (let i = closes.length - len; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d >= 0) gains += d; else losses -= d;
+  }
+  const rs = gains / Math.max(losses, 1e-9);
+  return 100 - 100 / (1 + rs);
+}
+
+function atr(candles, len = 14) {
+  const trs = [];
+  for (let i = 1; i < candles.length; i++) {
+    const c = candles[i], p = candles[i - 1];
+    trs.push(Math.max(c.h - c.l, Math.abs(c.h - p.c), Math.abs(c.l - p.c)));
+  }
+  return trs.slice(-len).reduce((a, b) => a + b, 0) / len;
+}
+
+async function fetchKlines(symbol, interval, limit = 80) {
+  if (symbol.endsWith("USDT")) {
+    const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
+    const r = await fetch(url);
+    if (!r.ok) throw new Error("Binance feed error");
+    const raw = await r.json();
+    return raw.map(x => ({ o:+x[1], h:+x[2], l:+x[3], c:+x[4], t:x[0] }));
+  }
+  const yfSym = symbol === "XAUUSD" ? "GC=F" : symbol;
+  const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${yfSym}?interval=${interval}&range=5d`);
+  if (!r.ok) throw new Error("Fallback feed blocked/unavailable");
+  const j = await r.json();
+  const q = j.chart.result[0].indicators.quote[0];
+  const out = [];
+  for (let i = 0; i < q.close.length; i++) {
+    if (q.close[i] != null) out.push({ o:q.open[i], h:q.high[i], l:q.low[i], c:q.close[i], t:i });
+  }
+  return out.slice(-limit);
+}
+
+async function askGemini(apiKey, payload) {
+  if (!apiKey) {
+    return { bias: payload.mtfBias, confidence: 0.55, reason: "Rule-based fallback (no Gemini key)" };
+  }
+  const prompt = `You are a strict trading quant agent. Return ONLY compact JSON: {"bias":"BUY|SELL|NO_TRADE","confidence":0..1,"reason":"short"}. Context: ${JSON.stringify(payload)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+  });
+  const data = await r.json();
+  const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+  const match = txt.match(/\{[\s\S]*\}/);
+  if (!match) throw new Error("Invalid Gemini JSON");
+  return JSON.parse(match[0]);
+}
+
+async function runCycle() {
+  const symbol = $("symbol").value;
+  const equity = Math.max(10, +$("equity").value || 100);
+  const riskPct = Math.min(5, Math.max(0.1, +$("riskPct").value || 1));
+  const apiKey = $("apiKey").value.trim();
+  const mode = $("mode").value;
+  const webhook = $("webhook").value.trim();
+
+  try {
+    state.feed = "RUN"; state.mtf = "WAIT"; state.ai = "WAIT"; state.risk = "WAIT"; state.exec = "WAIT";
+    renderAgents();
+
+    const [c5, c15, c60] = await Promise.all([
+      fetchKlines(symbol, "5m", 80),
+      fetchKlines(symbol, "15m", 80),
+      fetchKlines(symbol, "1h", 80)
+    ]);
+    const last = c5[c5.length - 1].c;
+    const closes5 = c5.map(x => x.c);
+    const ema20 = ema(closes5, 20), ema50 = ema(closes5, 50);
+    const rsi5 = rsi(closes5, 14);
+    const atr5 = atr(c5, 14);
+
+    const b15 = ema(c15.map(x => x.c), 20) > ema(c15.map(x => x.c), 50) ? "BUY" : "SELL";
+    const b60 = ema(c60.map(x => x.c), 20) > ema(c60.map(x => x.c), 50) ? "BUY" : "SELL";
+    const mtfBias = (b15 === b60) ? b15 : "NO_TRADE";
+
+    state.feed = "PASS";
+    state.mtf = mtfBias === "NO_TRADE" ? "BLOCK" : mtfBias;
+    renderAgents();
+    $("priceKpi").textContent = last.toFixed(symbol.endsWith("USDT") ? 2 : 2);
+
+    const aiRes = await askGemini(apiKey, { symbol, price: last, ema20, ema50, rsi5, atr5, b15, b60, mtfBias });
+    state.ai = aiRes.bias || "NO_TRADE";
+    renderAgents();
+
+    const finalSide = (mtfBias !== "NO_TRADE" && aiRes.bias === mtfBias && aiRes.confidence >= 0.55) ? mtfBias : "NO_TRADE";
+    const maxRiskUsd = equity * (riskPct / 100);
+    const slDist = Math.max(atr5 * 1.5, last * 0.002);
+
+    if (finalSide === "NO_TRADE") {
+      state.risk = "BLOCK"; state.exec = "HOLD";
+      renderAgents();
+      $("verdictKpi").textContent = "NO-TRADE";
+      $("riskKpi").textContent = `$${maxRiskUsd.toFixed(2)}`;
+      $("sltpKpi").textContent = "مرفوض (فلتر المواءمة/الثقة)";
+      log(`رفض الصفقة على ${symbol}: MTF=${mtfBias}, AI=${aiRes.bias} (${aiRes.confidence}) - ${aiRes.reason}`);
+      return;
+    }
+
+    const sl = finalSide === "BUY" ? last - slDist : last + slDist;
+    const tp = finalSide === "BUY" ? last + slDist * 2 : last - slDist * 2;
+    const qty = maxRiskUsd / slDist;
+
+    state.risk = "PASS";
+    renderAgents();
+    $("verdictKpi").textContent = finalSide;
+    $("riskKpi").textContent = `$${maxRiskUsd.toFixed(2)}`;
+    $("sltpKpi").textContent = `${sl.toFixed(2)} / ${tp.toFixed(2)}`;
+
+    const order = { symbol, side: finalSide, entry: last, sl, tp, riskUsd: maxRiskUsd, qty, ts: new Date().toISOString() };
+    if (mode === "WEBHOOK" && webhook) {
+      await fetch(webhook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(order) });
+      state.exec = "SENT";
+      log(`تم إرسال Webhook لـ ${symbol} (${finalSide}) | Qty=${qty.toFixed(4)}`);
+    } else {
+      state.exec = "PAPER_OK";
+      log(`إشارة معتمدة [PAPER] ${symbol} ${finalSide} @ ${last.toFixed(2)} | SL=${sl.toFixed(2)} | TP=${tp.toFixed(2)} | Risk=$${maxRiskUsd.toFixed(2)} | AI=${aiRes.reason}`);
+    }
+    renderAgents();
+  } catch (e) {
+    state.feed = "ERR"; state.exec = "ERR";
+    renderAgents();
+    log(`خطأ في الدورة: ${e.message}`);
+  }
+}
+
+$("runBtn").addEventListener("click", runCycle);
+$("autoBtn").addEventListener("click", () => {
+  if (timer) {
+    clearInterval(timer); timer = null;
+    $("autoBtn").textContent = "تشغيل تلقائي كل 30ث: OFF";
+  } else {
+    runCycle();
+    timer = setInterval(runCycle, 30000);
+    $("autoBtn").textContent = "تشغيل تلقائي كل 30ث: ON";
+  }
+});
+renderAgents();
+</script>
+</body>
+</html>
